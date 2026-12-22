@@ -1,0 +1,654 @@
+-- ============================================================================
+-- ĐỒ ÁN: HỆ THỐNG PHÂN TÍCH DỮ LIỆU KINH DOANH QUỐC TẾ (TPC-H)
+-- PHẦN 2: XÂY DỰNG DATA PIPELINE VỚI MEDALLION ARCHITECTURE & AUTOMATION
+-- File: src/02_medallion_data_pipeline_automation.sql
+-- ============================================================================
+
+USE ROLE TPCH_ADMIN;
+USE WAREHOUSE TPCH_WH;
+USE DATABASE TPCH_ANALYTICS_DB;
+
+-- ============================================================================
+-- BƯỚC 1: KIỂM TRA DỮ LIỆU BRONZE LAYER (RAW DATA TỪ PHẦN 1)
+-- ============================================================================
+USE SCHEMA STAGING;
+
+SELECT 'ORDERS' AS TABLE_NAME, COUNT(*) AS ROW_COUNT FROM ORDERS
+UNION ALL
+SELECT 'CUSTOMER', COUNT(*) FROM CUSTOMER
+UNION ALL
+SELECT 'LINEITEM', COUNT(*) FROM LINEITEM
+UNION ALL
+SELECT 'PART', COUNT(*) FROM PART
+UNION ALL
+SELECT 'SUPPLIER', COUNT(*) FROM SUPPLIER
+UNION ALL
+SELECT 'NATION', COUNT(*) FROM NATION
+UNION ALL
+SELECT 'REGION', COUNT(*) FROM REGION;
+
+-- ============================================================================
+-- BƯỚC 2: TẠO SILVER LAYER (CLEANED & ENRICHED DATA)
+-- Schema: ANALYTICS
+-- ============================================================================
+USE SCHEMA ANALYTICS;
+
+-- 2.1 Bảng ORDERS_SILVER: Làm giàu mô tả trạng thái, ngày tháng, độ ưu tiên, clerk id
+CREATE OR REPLACE TABLE ORDERS_SILVER (
+    O_ORDERKEY NUMBER(38,0) PRIMARY KEY,
+    O_CUSTKEY NUMBER(38,0),
+    O_ORDERSTATUS VARCHAR(1),
+    O_ORDERSTATUS_DESC VARCHAR(20),       -- Enriched: Mô tả trạng thái
+    O_TOTALPRICE NUMBER(12,2),
+    O_ORDERDATE DATE,
+    O_ORDER_YEAR NUMBER(4,0),             -- Derived: Năm đặt hàng
+    O_ORDER_MONTH NUMBER(2,0),            -- Derived: Tháng đặt hàng
+    O_ORDER_QUARTER NUMBER(1,0),          -- Derived: Quý đặt hàng
+    O_ORDERPRIORITY VARCHAR(15),
+    O_PRIORITY_RANK NUMBER(1,0),          -- Derived: Thứ hạng ưu tiên (1-5)
+    O_CLERK VARCHAR(15),
+    O_CLERK_ID NUMBER(9,0),               -- Derived: ID nhân viên phụ trách
+    O_SHIPPRIORITY NUMBER(38,0),
+    O_COMMENT VARCHAR(79),
+    -- Metadata columns
+    SOURCE_FILE VARCHAR(256),
+    FIRST_LOADED_AT TIMESTAMP_NTZ,
+    LAST_UPDATED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- 2.2 Bảng CUSTOMER_SILVER: Làm giàu thông tin Quốc gia & Khu vực (NATION, REGION)
+CREATE OR REPLACE TABLE CUSTOMER_SILVER (
+    C_CUSTKEY NUMBER(38,0) PRIMARY KEY,
+    C_NAME VARCHAR(25),
+    C_ADDRESS VARCHAR(40),
+    C_NATIONKEY NUMBER(38,0),
+    C_NATION_NAME VARCHAR(25),            -- Joined from NATION
+    C_REGIONKEY NUMBER(38,0),             -- Joined from NATION -> REGION
+    C_REGION_NAME VARCHAR(25),            -- Joined from REGION
+    C_PHONE VARCHAR(15),
+    C_ACCTBAL NUMBER(12,2),
+    C_MKTSEGMENT VARCHAR(10),
+    C_COMMENT VARCHAR(117),
+    LOAD_TIMESTAMP TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- 2.3 Bảng LINEITEM_SILVER: Làm giàu Sản phẩm, NCC & các trường tính toán tài chính
+CREATE OR REPLACE TABLE LINEITEM_SILVER (
+    L_ORDERKEY NUMBER(38,0),
+    L_LINENUMBER NUMBER(38,0),
+    L_PARTKEY NUMBER(38,0),
+    L_PART_NAME VARCHAR(55),              -- Joined from PART
+    L_PART_TYPE VARCHAR(25),              -- Joined from PART
+    L_SUPPKEY NUMBER(38,0),
+    L_SUPPLIER_NAME VARCHAR(25),          -- Joined from SUPPLIER
+    L_QUANTITY NUMBER(12,2),
+    L_EXTENDEDPRICE NUMBER(12,2),
+    L_DISCOUNT NUMBER(12,2),
+    L_TAX NUMBER(12,2),
+    L_RETURNFLAG VARCHAR(1),
+    L_LINESTATUS VARCHAR(1),
+    L_SHIPDATE DATE,
+    L_COMMITDATE DATE,
+    L_RECEIPTDATE DATE,
+    L_SHIPINSTRUCT VARCHAR(25),
+    L_SHIPMODE VARCHAR(10),
+    L_COMMENT VARCHAR(44),
+    -- Calculated columns
+    L_NET_PRICE NUMBER(12,2),             -- EXTENDEDPRICE * (1 - DISCOUNT)
+    L_FINAL_PRICE NUMBER(12,2),           -- NET_PRICE * (1 + TAX)
+    L_SHIP_DELAY_DAYS NUMBER(38,0),       -- DATEDIFF('day', L_COMMITDATE, L_RECEIPTDATE)
+    LOAD_TIMESTAMP TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    PRIMARY KEY (L_ORDERKEY, L_LINENUMBER)
+);
+
+-- ============================================================================
+-- BƯỚC 3: TẠO GOLD LAYER (AGGREGATED & BUSINESS METRICS)
+-- Schema: REPORTS
+-- ============================================================================
+USE SCHEMA REPORTS;
+
+-- 3.1 Bảng DAILY_SALES_SUMMARY: Tổng hợp doanh số bán hàng theo ngày
+CREATE OR REPLACE TABLE DAILY_SALES_SUMMARY (
+    SUMMARY_DATE DATE PRIMARY KEY,
+    ORDER_YEAR NUMBER(4,0),
+    ORDER_MONTH NUMBER(2,0),
+    ORDER_QUARTER NUMBER(1,0),
+    TOTAL_ORDERS NUMBER(38,0),
+    TOTAL_CUSTOMERS NUMBER(38,0),
+    TOTAL_REVENUE NUMBER(15,2),
+    AVG_ORDER_VALUE NUMBER(15,2),
+    MIN_ORDER_VALUE NUMBER(15,2),
+    MAX_ORDER_VALUE NUMBER(15,2),
+    LOAD_TIMESTAMP TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- 3.2 Bảng CUSTOMER_LTV: Giá trị vòng đời khách hàng & Phân khúc (Customer Tier)
+CREATE OR REPLACE TABLE CUSTOMER_LTV (
+    C_CUSTKEY NUMBER(38,0) PRIMARY KEY,
+    C_NAME VARCHAR(25),
+    C_NATION_NAME VARCHAR(25),
+    C_REGION_NAME VARCHAR(25),
+    C_MKTSEGMENT VARCHAR(10),
+    TOTAL_ORDERS NUMBER(38,0),
+    TOTAL_SPENT NUMBER(15,2),
+    AVG_ORDER_VALUE NUMBER(15,2),
+    FIRST_ORDER_DATE DATE,
+    LAST_ORDER_DATE DATE,
+    CUSTOMER_TENURE_DAYS NUMBER(38,0),
+    CUSTOMER_TIER VARCHAR(20),            -- VIP, GOLD, SILVER, BRONZE, STANDARD
+    IS_ACTIVE BOOLEAN,                    -- Has order in last 90 days
+    LOAD_TIMESTAMP TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- ============================================================================
+-- BƯỚC 4: THIẾT LẬP STREAMS ĐỂ CAPTURE DATA CHANGES (CDC) TRÊN BRONZE LAYER
+-- Schema: STAGING
+-- ============================================================================
+USE SCHEMA STAGING;
+
+CREATE OR REPLACE STREAM ORDERS_STREAM ON TABLE ORDERS
+    COMMENT = 'CDC Stream theo dõi thay đổi bảng ORDERS';
+
+CREATE OR REPLACE STREAM CUSTOMER_STREAM ON TABLE CUSTOMER
+    COMMENT = 'CDC Stream theo dõi thay đổi bảng CUSTOMER';
+
+CREATE OR REPLACE STREAM LINEITEM_STREAM ON TABLE LINEITEM
+    COMMENT = 'CDC Stream theo dõi thay đổi bảng LINEITEM';
+
+-- ============================================================================
+-- BƯỚC 5: TẠO STORED PROCEDURES CHO TRANSFORMATION LOGIC
+-- Schema: UDFS
+-- ============================================================================
+USE SCHEMA UDFS;
+
+-- 5.1 Procedure: Transform Bronze -> Silver (Xử lý Incremental Merge từ Stream)
+CREATE OR REPLACE PROCEDURE SP_TRANSFORM_BRONZE_TO_SILVER()
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS CALLER
+AS
+$$
+BEGIN
+    -- 1. MERGE ORDERS từ ORDERS_STREAM vào ORDERS_SILVER
+    MERGE INTO TPCH_ANALYTICS_DB.ANALYTICS.ORDERS_SILVER AS tgt
+    USING (
+        SELECT 
+            O_ORDERKEY,
+            O_CUSTKEY,
+            O_ORDERSTATUS,
+            CASE O_ORDERSTATUS
+                WHEN 'O' THEN 'Open'
+                WHEN 'F' THEN 'Fulfilled'
+                WHEN 'P' THEN 'Processing'
+                ELSE 'Unknown'
+            END AS O_ORDERSTATUS_DESC,
+            O_TOTALPRICE,
+            O_ORDERDATE,
+            YEAR(O_ORDERDATE) AS O_ORDER_YEAR,
+            MONTH(O_ORDERDATE) AS O_ORDER_MONTH,
+            QUARTER(O_ORDERDATE) AS O_ORDER_QUARTER,
+            O_ORDERPRIORITY,
+            CASE O_ORDERPRIORITY
+                WHEN '1-URGENT' THEN 1
+                WHEN '2-HIGH' THEN 2
+                WHEN '3-MEDIUM' THEN 3
+                WHEN '4-NOT SPECIFIED' THEN 4
+                WHEN '5-LOW' THEN 5
+                ELSE 9
+            END AS O_PRIORITY_RANK,
+            O_CLERK,
+            TRY_TO_NUMBER(REGEXP_SUBSTR(O_CLERK, '\\d+')) AS O_CLERK_ID,
+            O_SHIPPRIORITY,
+            O_COMMENT,
+            'STAGE_ORDERS_STREAM' AS SOURCE_FILE,
+            METADATA$ACTION,
+            METADATA$ISUPDATE
+        FROM TPCH_ANALYTICS_DB.STAGING.ORDERS_STREAM
+    ) AS src
+    ON tgt.O_ORDERKEY = src.O_ORDERKEY
+    WHEN MATCHED AND src.METADATA$ACTION = 'INSERT' AND src.METADATA$ISUPDATE = TRUE THEN
+        UPDATE SET 
+            tgt.O_CUSTKEY = src.O_CUSTKEY,
+            tgt.O_ORDERSTATUS = src.O_ORDERSTATUS,
+            tgt.O_ORDERSTATUS_DESC = src.O_ORDERSTATUS_DESC,
+            tgt.O_TOTALPRICE = src.O_TOTALPRICE,
+            tgt.O_ORDERDATE = src.O_ORDERDATE,
+            tgt.O_ORDER_YEAR = src.O_ORDER_YEAR,
+            tgt.O_ORDER_MONTH = src.O_ORDER_MONTH,
+            tgt.O_ORDER_QUARTER = src.O_ORDER_QUARTER,
+            tgt.O_ORDERPRIORITY = src.O_ORDERPRIORITY,
+            tgt.O_PRIORITY_RANK = src.O_PRIORITY_RANK,
+            tgt.O_CLERK = src.O_CLERK,
+            tgt.O_CLERK_ID = src.O_CLERK_ID,
+            tgt.O_SHIPPRIORITY = src.O_SHIPPRIORITY,
+            tgt.O_COMMENT = src.O_COMMENT,
+            tgt.LAST_UPDATED_AT = CURRENT_TIMESTAMP()
+    WHEN MATCHED AND src.METADATA$ACTION = 'DELETE' AND src.METADATA$ISUPDATE = FALSE THEN
+        DELETE
+    WHEN NOT MATCHED AND src.METADATA$ACTION = 'INSERT' THEN
+        INSERT (
+            O_ORDERKEY, O_CUSTKEY, O_ORDERSTATUS, O_ORDERSTATUS_DESC, O_TOTALPRICE,
+            O_ORDERDATE, O_ORDER_YEAR, O_ORDER_MONTH, O_ORDER_QUARTER, O_ORDERPRIORITY,
+            O_PRIORITY_RANK, O_CLERK, O_CLERK_ID, O_SHIPPRIORITY, O_COMMENT,
+            SOURCE_FILE, FIRST_LOADED_AT, LAST_UPDATED_AT
+        )
+        VALUES (
+            src.O_ORDERKEY, src.O_CUSTKEY, src.O_ORDERSTATUS, src.O_ORDERSTATUS_DESC, src.O_TOTALPRICE,
+            src.O_ORDERDATE, src.O_ORDER_YEAR, src.O_ORDER_MONTH, src.O_ORDER_QUARTER, src.O_ORDERPRIORITY,
+            src.O_PRIORITY_RANK, src.O_CLERK, src.O_CLERK_ID, src.O_SHIPPRIORITY, src.O_COMMENT,
+            src.SOURCE_FILE, CURRENT_TIMESTAMP(), CURRENT_TIMESTAMP()
+        );
+
+    -- 2. MERGE CUSTOMER từ CUSTOMER_STREAM vào CUSTOMER_SILVER
+    MERGE INTO TPCH_ANALYTICS_DB.ANALYTICS.CUSTOMER_SILVER AS tgt
+    USING (
+        SELECT 
+            c.C_CUSTKEY,
+            c.C_NAME,
+            c.C_ADDRESS,
+            c.C_NATIONKEY,
+            n.N_NAME AS C_NATION_NAME,
+            r.R_REGIONKEY AS C_REGIONKEY,
+            r.R_NAME AS C_REGION_NAME,
+            c.C_PHONE,
+            c.C_ACCTBAL,
+            c.C_MKTSEGMENT,
+            c.C_COMMENT,
+            c.METADATA$ACTION,
+            c.METADATA$ISUPDATE
+        FROM TPCH_ANALYTICS_DB.STAGING.CUSTOMER_STREAM c
+        LEFT JOIN TPCH_ANALYTICS_DB.STAGING.NATION n ON c.C_NATIONKEY = n.N_NATIONKEY
+        LEFT JOIN TPCH_ANALYTICS_DB.STAGING.REGION r ON n.N_REGIONKEY = r.R_REGIONKEY
+    ) AS src
+    ON tgt.C_CUSTKEY = src.C_CUSTKEY
+    WHEN MATCHED AND src.METADATA$ACTION = 'INSERT' AND src.METADATA$ISUPDATE = TRUE THEN
+        UPDATE SET 
+            tgt.C_NAME = src.C_NAME,
+            tgt.C_ADDRESS = src.C_ADDRESS,
+            tgt.C_NATIONKEY = src.C_NATIONKEY,
+            tgt.C_NATION_NAME = src.C_NATION_NAME,
+            tgt.C_REGIONKEY = src.C_REGIONKEY,
+            tgt.C_REGION_NAME = src.C_REGION_NAME,
+            tgt.C_PHONE = src.C_PHONE,
+            tgt.C_ACCTBAL = src.C_ACCTBAL,
+            tgt.C_MKTSEGMENT = src.C_MKTSEGMENT,
+            tgt.C_COMMENT = src.C_COMMENT,
+            tgt.LOAD_TIMESTAMP = CURRENT_TIMESTAMP()
+    WHEN MATCHED AND src.METADATA$ACTION = 'DELETE' AND src.METADATA$ISUPDATE = FALSE THEN
+        DELETE
+    WHEN NOT MATCHED AND src.METADATA$ACTION = 'INSERT' THEN
+        INSERT (
+            C_CUSTKEY, C_NAME, C_ADDRESS, C_NATIONKEY, C_NATION_NAME,
+            C_REGIONKEY, C_REGION_NAME, C_PHONE, C_ACCTBAL, C_MKTSEGMENT,
+            C_COMMENT, LOAD_TIMESTAMP
+        )
+        VALUES (
+            src.C_CUSTKEY, src.C_NAME, src.C_ADDRESS, src.C_NATIONKEY, src.C_NATION_NAME,
+            src.C_REGIONKEY, src.C_REGION_NAME, src.C_PHONE, src.C_ACCTBAL, src.C_MKTSEGMENT,
+            src.C_COMMENT, CURRENT_TIMESTAMP()
+        );
+
+    -- 3. MERGE LINEITEM từ LINEITEM_STREAM vào LINEITEM_SILVER
+    MERGE INTO TPCH_ANALYTICS_DB.ANALYTICS.LINEITEM_SILVER AS tgt
+    USING (
+        SELECT 
+            l.L_ORDERKEY,
+            l.L_LINENUMBER,
+            l.L_PARTKEY,
+            p.P_NAME AS L_PART_NAME,
+            p.P_TYPE AS L_PART_TYPE,
+            l.L_SUPPKEY,
+            s.S_NAME AS L_SUPPLIER_NAME,
+            l.L_QUANTITY,
+            l.L_EXTENDEDPRICE,
+            l.L_DISCOUNT,
+            l.L_TAX,
+            l.L_RETURNFLAG,
+            l.L_LINESTATUS,
+            l.L_SHIPDATE,
+            l.L_COMMITDATE,
+            l.L_RECEIPTDATE,
+            l.L_SHIPINSTRUCT,
+            l.L_SHIPMODE,
+            l.L_COMMENT,
+            ROUND(l.L_EXTENDEDPRICE * (1 - l.L_DISCOUNT), 2) AS L_NET_PRICE,
+            ROUND(l.L_EXTENDEDPRICE * (1 - l.L_DISCOUNT) * (1 + l.L_TAX), 2) AS L_FINAL_PRICE,
+            DATEDIFF('day', l.L_COMMITDATE, l.L_RECEIPTDATE) AS L_SHIP_DELAY_DAYS,
+            l.METADATA$ACTION,
+            l.METADATA$ISUPDATE
+        FROM TPCH_ANALYTICS_DB.STAGING.LINEITEM_STREAM l
+        LEFT JOIN TPCH_ANALYTICS_DB.STAGING.PART p ON l.L_PARTKEY = p.P_PARTKEY
+        LEFT JOIN TPCH_ANALYTICS_DB.STAGING.SUPPLIER s ON l.L_SUPPKEY = s.S_SUPPKEY
+    ) AS src
+    ON tgt.L_ORDERKEY = src.L_ORDERKEY AND tgt.L_LINENUMBER = src.L_LINENUMBER
+    WHEN MATCHED AND src.METADATA$ACTION = 'INSERT' AND src.METADATA$ISUPDATE = TRUE THEN
+        UPDATE SET 
+            tgt.L_PARTKEY = src.L_PARTKEY,
+            tgt.L_PART_NAME = src.L_PART_NAME,
+            tgt.L_PART_TYPE = src.L_PART_TYPE,
+            tgt.L_SUPPKEY = src.L_SUPPKEY,
+            tgt.L_SUPPLIER_NAME = src.L_SUPPLIER_NAME,
+            tgt.L_QUANTITY = src.L_QUANTITY,
+            tgt.L_EXTENDEDPRICE = src.L_EXTENDEDPRICE,
+            tgt.L_DISCOUNT = src.L_DISCOUNT,
+            tgt.L_TAX = src.L_TAX,
+            tgt.L_RETURNFLAG = src.L_RETURNFLAG,
+            tgt.L_LINESTATUS = src.L_LINESTATUS,
+            tgt.L_SHIPDATE = src.L_SHIPDATE,
+            tgt.L_COMMITDATE = src.L_COMMITDATE,
+            tgt.L_RECEIPTDATE = src.L_RECEIPTDATE,
+            tgt.L_SHIPINSTRUCT = src.L_SHIPINSTRUCT,
+            tgt.L_SHIPMODE = src.L_SHIPMODE,
+            tgt.L_COMMENT = src.L_COMMENT,
+            tgt.L_NET_PRICE = src.L_NET_PRICE,
+            tgt.L_FINAL_PRICE = src.L_FINAL_PRICE,
+            tgt.L_SHIP_DELAY_DAYS = src.L_SHIP_DELAY_DAYS,
+            tgt.LOAD_TIMESTAMP = CURRENT_TIMESTAMP()
+    WHEN MATCHED AND src.METADATA$ACTION = 'DELETE' AND src.METADATA$ISUPDATE = FALSE THEN
+        DELETE
+    WHEN NOT MATCHED AND src.METADATA$ACTION = 'INSERT' THEN
+        INSERT (
+            L_ORDERKEY, L_LINENUMBER, L_PARTKEY, L_PART_NAME, L_PART_TYPE,
+            L_SUPPKEY, L_SUPPLIER_NAME, L_QUANTITY, L_EXTENDEDPRICE, L_DISCOUNT,
+            L_TAX, L_RETURNFLAG, L_LINESTATUS, L_SHIPDATE, L_COMMITDATE,
+            L_RECEIPTDATE, L_SHIPINSTRUCT, L_SHIPMODE, L_COMMENT,
+            L_NET_PRICE, L_FINAL_PRICE, L_SHIP_DELAY_DAYS, LOAD_TIMESTAMP
+        )
+        VALUES (
+            src.L_ORDERKEY, src.L_LINENUMBER, src.L_PARTKEY, src.L_PART_NAME, src.L_PART_TYPE,
+            src.L_SUPPKEY, src.L_SUPPLIER_NAME, src.L_QUANTITY, src.L_EXTENDEDPRICE, src.L_DISCOUNT,
+            src.L_TAX, src.L_RETURNFLAG, src.L_LINESTATUS, src.L_SHIPDATE, src.L_COMMITDATE,
+            src.L_RECEIPTDATE, src.L_SHIPINSTRUCT, src.L_SHIPMODE, src.L_COMMENT,
+            src.L_NET_PRICE, src.L_FINAL_PRICE, src.L_SHIP_DELAY_DAYS, CURRENT_TIMESTAMP()
+        );
+
+    RETURN 'Success: Bronze to Silver Incremental Transformation completed.';
+END;
+$$;
+
+-- 5.2 Procedure: Transform Silver -> Gold (Tổng hợp Daily Sales & Customer LTV)
+CREATE OR REPLACE PROCEDURE SP_CALCULATE_GOLD_METRICS()
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS CALLER
+AS
+$$
+BEGIN
+    -- 1. Refresh bảng DAILY_SALES_SUMMARY
+    MERGE INTO TPCH_ANALYTICS_DB.REPORTS.DAILY_SALES_SUMMARY AS tgt
+    USING (
+        SELECT 
+            O_ORDERDATE AS SUMMARY_DATE,
+            O_ORDER_YEAR AS ORDER_YEAR,
+            O_ORDER_MONTH AS ORDER_MONTH,
+            O_ORDER_QUARTER AS ORDER_QUARTER,
+            COUNT(DISTINCT O_ORDERKEY) AS TOTAL_ORDERS,
+            COUNT(DISTINCT O_CUSTKEY) AS TOTAL_CUSTOMERS,
+            ROUND(SUM(O_TOTALPRICE), 2) AS TOTAL_REVENUE,
+            ROUND(AVG(O_TOTALPRICE), 2) AS AVG_ORDER_VALUE,
+            ROUND(MIN(O_TOTALPRICE), 2) AS MIN_ORDER_VALUE,
+            ROUND(MAX(O_TOTALPRICE), 2) AS MAX_ORDER_VALUE
+        FROM TPCH_ANALYTICS_DB.ANALYTICS.ORDERS_SILVER
+        GROUP BY O_ORDERDATE, O_ORDER_YEAR, O_ORDER_MONTH, O_ORDER_QUARTER
+    ) AS src
+    ON tgt.SUMMARY_DATE = src.SUMMARY_DATE
+    WHEN MATCHED THEN
+        UPDATE SET 
+            tgt.ORDER_YEAR = src.ORDER_YEAR,
+            tgt.ORDER_MONTH = src.ORDER_MONTH,
+            tgt.ORDER_QUARTER = src.ORDER_QUARTER,
+            tgt.TOTAL_ORDERS = src.TOTAL_ORDERS,
+            tgt.TOTAL_CUSTOMERS = src.TOTAL_CUSTOMERS,
+            tgt.TOTAL_REVENUE = src.TOTAL_REVENUE,
+            tgt.AVG_ORDER_VALUE = src.AVG_ORDER_VALUE,
+            tgt.MIN_ORDER_VALUE = src.MIN_ORDER_VALUE,
+            tgt.MAX_ORDER_VALUE = src.MAX_ORDER_VALUE,
+            tgt.LOAD_TIMESTAMP = CURRENT_TIMESTAMP()
+    WHEN NOT MATCHED THEN
+        INSERT (
+            SUMMARY_DATE, ORDER_YEAR, ORDER_MONTH, ORDER_QUARTER,
+            TOTAL_ORDERS, TOTAL_CUSTOMERS, TOTAL_REVENUE,
+            AVG_ORDER_VALUE, MIN_ORDER_VALUE, MAX_ORDER_VALUE, LOAD_TIMESTAMP
+        )
+        VALUES (
+            src.SUMMARY_DATE, src.ORDER_YEAR, src.ORDER_MONTH, src.ORDER_QUARTER,
+            src.TOTAL_ORDERS, src.TOTAL_CUSTOMERS, src.TOTAL_REVENUE,
+            src.AVG_ORDER_VALUE, src.MIN_ORDER_VALUE, src.MAX_ORDER_VALUE, CURRENT_TIMESTAMP()
+        );
+
+    -- 2. Refresh bảng CUSTOMER_LTV
+    MERGE INTO TPCH_ANALYTICS_DB.REPORTS.CUSTOMER_LTV AS tgt
+    USING (
+        SELECT 
+            c.C_CUSTKEY,
+            c.C_NAME,
+            c.C_NATION_NAME,
+            c.C_REGION_NAME,
+            c.C_MKTSEGMENT,
+            COUNT(o.O_ORDERKEY) AS TOTAL_ORDERS,
+            COALESCE(ROUND(SUM(o.O_TOTALPRICE), 2), 0) AS TOTAL_SPENT,
+            COALESCE(ROUND(AVG(o.O_TOTALPRICE), 2), 0) AS AVG_ORDER_VALUE,
+            MIN(o.O_ORDERDATE) AS FIRST_ORDER_DATE,
+            MAX(o.O_ORDERDATE) AS LAST_ORDER_DATE,
+            COALESCE(DATEDIFF('day', MIN(o.O_ORDERDATE), MAX(o.O_ORDERDATE)), 0) AS CUSTOMER_TENURE_DAYS,
+            CASE 
+                WHEN COALESCE(SUM(o.O_TOTALPRICE), 0) >= 500000 THEN 'VIP'
+                WHEN COALESCE(SUM(o.O_TOTALPRICE), 0) >= 200000 THEN 'GOLD'
+                WHEN COALESCE(SUM(o.O_TOTALPRICE), 0) >= 100000 THEN 'SILVER'
+                WHEN COALESCE(SUM(o.O_TOTALPRICE), 0) >= 50000 THEN 'BRONZE'
+                ELSE 'STANDARD'
+            END AS CUSTOMER_TIER,
+            COALESCE(MAX(o.O_ORDERDATE) >= DATEADD('day', -90, CURRENT_DATE()), FALSE) AS IS_ACTIVE
+        FROM TPCH_ANALYTICS_DB.ANALYTICS.CUSTOMER_SILVER c
+        LEFT JOIN TPCH_ANALYTICS_DB.ANALYTICS.ORDERS_SILVER o ON c.C_CUSTKEY = o.O_CUSTKEY
+        GROUP BY c.C_CUSTKEY, c.C_NAME, c.C_NATION_NAME, c.C_REGION_NAME, c.C_MKTSEGMENT
+    ) AS src
+    ON tgt.C_CUSTKEY = src.C_CUSTKEY
+    WHEN MATCHED THEN
+        UPDATE SET 
+            tgt.C_NAME = src.C_NAME,
+            tgt.C_NATION_NAME = src.C_NATION_NAME,
+            tgt.C_REGION_NAME = src.C_REGION_NAME,
+            tgt.C_MKTSEGMENT = src.C_MKTSEGMENT,
+            tgt.TOTAL_ORDERS = src.TOTAL_ORDERS,
+            tgt.TOTAL_SPENT = src.TOTAL_SPENT,
+            tgt.AVG_ORDER_VALUE = src.AVG_ORDER_VALUE,
+            tgt.FIRST_ORDER_DATE = src.FIRST_ORDER_DATE,
+            tgt.LAST_ORDER_DATE = src.LAST_ORDER_DATE,
+            tgt.CUSTOMER_TENURE_DAYS = src.CUSTOMER_TENURE_DAYS,
+            tgt.CUSTOMER_TIER = src.CUSTOMER_TIER,
+            tgt.IS_ACTIVE = src.IS_ACTIVE,
+            tgt.LOAD_TIMESTAMP = CURRENT_TIMESTAMP()
+    WHEN NOT MATCHED THEN
+        INSERT (
+            C_CUSTKEY, C_NAME, C_NATION_NAME, C_REGION_NAME, C_MKTSEGMENT,
+            TOTAL_ORDERS, TOTAL_SPENT, AVG_ORDER_VALUE, FIRST_ORDER_DATE,
+            LAST_ORDER_DATE, CUSTOMER_TENURE_DAYS, CUSTOMER_TIER, IS_ACTIVE, LOAD_TIMESTAMP
+        )
+        VALUES (
+            src.C_CUSTKEY, src.C_NAME, src.C_NATION_NAME, src.C_REGION_NAME, src.C_MKTSEGMENT,
+            src.TOTAL_ORDERS, src.TOTAL_SPENT, src.AVG_ORDER_VALUE, src.FIRST_ORDER_DATE,
+            src.LAST_ORDER_DATE, src.CUSTOMER_TENURE_DAYS, src.CUSTOMER_TIER, src.IS_ACTIVE, CURRENT_TIMESTAMP()
+        );
+
+    RETURN 'Success: Silver to Gold Metrics Calculation completed.';
+END;
+$$;
+
+-- ============================================================================
+-- BƯỚC 6: TẠO TASKS ĐỂ TỰ ĐỘNG HÓA PIPELINE (CHẠY ĐỊNH KỲ / KHI STREAM CÓ DATA)
+-- Schema: UDFS
+-- ============================================================================
+USE SCHEMA UDFS;
+
+-- 6.1 Root Task: Tự động chạy mỗi 5 phút khi Stream có dữ liệu thay đổi
+CREATE OR REPLACE TASK TASK_TRANSFORM_BRONZE_TO_SILVER
+    WAREHOUSE = TPCH_WH
+    SCHEDULE = '5 MINUTE'
+    WHEN SYSTEM$STREAM_HAS_DATA('TPCH_ANALYTICS_DB.STAGING.ORDERS_STREAM') 
+      OR SYSTEM$STREAM_HAS_DATA('TPCH_ANALYTICS_DB.STAGING.CUSTOMER_STREAM')
+      OR SYSTEM$STREAM_HAS_DATA('TPCH_ANALYTICS_DB.STAGING.LINEITEM_STREAM')
+AS
+    CALL TPCH_ANALYTICS_DB.UDFS.SP_TRANSFORM_BRONZE_TO_SILVER();
+
+-- 6.2 Child Task: Tự động chạy ngay sau khi Root Task hoàn tất thành công (DAG Pipeline)
+CREATE OR REPLACE TASK TASK_CALCULATE_SILVER_TO_GOLD
+    WAREHOUSE = TPCH_WH
+    AFTER TPCH_ANALYTICS_DB.UDFS.TASK_TRANSFORM_BRONZE_TO_SILVER
+AS
+    CALL TPCH_ANALYTICS_DB.UDFS.SP_CALCULATE_GOLD_METRICS();
+
+-- ============================================================================
+-- BƯỚC 7: NẠP DỮ LIỆU BAN ĐẦU (INITIAL LOAD) VÀO SILVER & GOLD
+-- ============================================================================
+-- Vì ban đầu dữ liệu đã nằm sẵn trong Bronze trước khi tạo Stream,
+-- ta chạy trực tiếp câu lệnh nạp ban đầu một lần (Full Initial Ingestion)
+
+-- 7.1 Initial Load vào ORDERS_SILVER
+INSERT INTO TPCH_ANALYTICS_DB.ANALYTICS.ORDERS_SILVER (
+    O_ORDERKEY, O_CUSTKEY, O_ORDERSTATUS, O_ORDERSTATUS_DESC, O_TOTALPRICE,
+    O_ORDERDATE, O_ORDER_YEAR, O_ORDER_MONTH, O_ORDER_QUARTER, O_ORDERPRIORITY,
+    O_PRIORITY_RANK, O_CLERK, O_CLERK_ID, O_SHIPPRIORITY, O_COMMENT,
+    SOURCE_FILE, FIRST_LOADED_AT, LAST_UPDATED_AT
+)
+SELECT 
+    O_ORDERKEY,
+    O_CUSTKEY,
+    O_ORDERSTATUS,
+    CASE O_ORDERSTATUS
+        WHEN 'O' THEN 'Open'
+        WHEN 'F' THEN 'Fulfilled'
+        WHEN 'P' THEN 'Processing'
+        ELSE 'Unknown'
+    END,
+    O_TOTALPRICE,
+    O_ORDERDATE,
+    YEAR(O_ORDERDATE),
+    MONTH(O_ORDERDATE),
+    QUARTER(O_ORDERDATE),
+    O_ORDERPRIORITY,
+    CASE O_ORDERPRIORITY
+        WHEN '1-URGENT' THEN 1
+        WHEN '2-HIGH' THEN 2
+        WHEN '3-MEDIUM' THEN 3
+        WHEN '4-NOT SPECIFIED' THEN 4
+        WHEN '5-LOW' THEN 5
+        ELSE 9
+    END,
+    O_CLERK,
+    TRY_TO_NUMBER(REGEXP_SUBSTR(O_CLERK, '\\d+')),
+    O_SHIPPRIORITY,
+    O_COMMENT,
+    'INITIAL_FULL_LOAD',
+    CURRENT_TIMESTAMP(),
+    CURRENT_TIMESTAMP()
+FROM TPCH_ANALYTICS_DB.STAGING.ORDERS;
+
+-- 7.2 Initial Load vào CUSTOMER_SILVER
+INSERT INTO TPCH_ANALYTICS_DB.ANALYTICS.CUSTOMER_SILVER (
+    C_CUSTKEY, C_NAME, C_ADDRESS, C_NATIONKEY, C_NATION_NAME,
+    C_REGIONKEY, C_REGION_NAME, C_PHONE, C_ACCTBAL, C_MKTSEGMENT,
+    C_COMMENT, LOAD_TIMESTAMP
+)
+SELECT 
+    c.C_CUSTKEY,
+    c.C_NAME,
+    c.C_ADDRESS,
+    c.C_NATIONKEY,
+    n.N_NAME,
+    r.R_REGIONKEY,
+    r.R_NAME,
+    c.C_PHONE,
+    c.C_ACCTBAL,
+    c.C_MKTSEGMENT,
+    c.C_COMMENT,
+    CURRENT_TIMESTAMP()
+FROM TPCH_ANALYTICS_DB.STAGING.CUSTOMER c
+LEFT JOIN TPCH_ANALYTICS_DB.STAGING.NATION n ON c.C_NATIONKEY = n.N_NATIONKEY
+LEFT JOIN TPCH_ANALYTICS_DB.STAGING.REGION r ON n.N_REGIONKEY = r.R_REGIONKEY;
+
+-- 7.3 Initial Load vào LINEITEM_SILVER
+INSERT INTO TPCH_ANALYTICS_DB.ANALYTICS.LINEITEM_SILVER (
+    L_ORDERKEY, L_LINENUMBER, L_PARTKEY, L_PART_NAME, L_PART_TYPE,
+    L_SUPPKEY, L_SUPPLIER_NAME, L_QUANTITY, L_EXTENDEDPRICE, L_DISCOUNT,
+    L_TAX, L_RETURNFLAG, L_LINESTATUS, L_SHIPDATE, L_COMMITDATE,
+    L_RECEIPTDATE, L_SHIPINSTRUCT, L_SHIPMODE, L_COMMENT,
+    L_NET_PRICE, L_FINAL_PRICE, L_SHIP_DELAY_DAYS, LOAD_TIMESTAMP
+)
+SELECT 
+    l.L_ORDERKEY,
+    l.L_LINENUMBER,
+    l.L_PARTKEY,
+    p.P_NAME,
+    p.P_TYPE,
+    l.L_SUPPKEY,
+    s.S_NAME,
+    l.L_QUANTITY,
+    l.L_EXTENDEDPRICE,
+    l.L_DISCOUNT,
+    l.L_TAX,
+    l.L_RETURNFLAG,
+    l.L_LINESTATUS,
+    l.L_SHIPDATE,
+    l.L_COMMITDATE,
+    l.L_RECEIPTDATE,
+    l.L_SHIPINSTRUCT,
+    l.L_SHIPMODE,
+    l.L_COMMENT,
+    ROUND(l.L_EXTENDEDPRICE * (1 - l.L_DISCOUNT), 2),
+    ROUND(l.L_EXTENDEDPRICE * (1 - l.L_DISCOUNT) * (1 + l.L_TAX), 2),
+    DATEDIFF('day', l.L_COMMITDATE, l.L_RECEIPTDATE),
+    CURRENT_TIMESTAMP()
+FROM TPCH_ANALYTICS_DB.STAGING.LINEITEM l
+LEFT JOIN TPCH_ANALYTICS_DB.STAGING.PART p ON l.L_PARTKEY = p.P_PARTKEY
+LEFT JOIN TPCH_ANALYTICS_DB.STAGING.SUPPLIER s ON l.L_SUPPKEY = s.S_SUPPKEY;
+
+-- 7.4 Initial Load vào các bảng Gold Layer
+CALL TPCH_ANALYTICS_DB.UDFS.SP_CALCULATE_GOLD_METRICS();
+
+-- Kích hoạt Tasks (Mặc định khi tạo Task ở trạng thái Suspended, cần Resume child trước root)
+ALTER TASK TPCH_ANALYTICS_DB.UDFS.TASK_CALCULATE_SILVER_TO_GOLD RESUME;
+ALTER TASK TPCH_ANALYTICS_DB.UDFS.TASK_TRANSFORM_BRONZE_TO_SILVER RESUME;
+
+-- ============================================================================
+-- BƯỚC 8: KIỂM THỬ KỊCH BẢN INCREMENTAL DATA LOADING & MONITORING
+-- ============================================================================
+
+-- TEST 1: Chèn một đơn hàng mới vào Bronze Layer (ORDERS)
+INSERT INTO TPCH_ANALYTICS_DB.STAGING.ORDERS (
+    O_ORDERKEY, O_CUSTKEY, O_ORDERSTATUS, O_TOTALPRICE, O_ORDERDATE,
+    O_ORDERPRIORITY, O_CLERK, O_SHIPPRIORITY, O_COMMENT
+)
+VALUES (
+    99999999, 1, 'O', 1500.50, CURRENT_DATE(),
+    '1-URGENT', 'Clerk#000000999', 0, 'Test incremental CDC data pipeline'
+);
+
+-- TEST 2: Kiểm tra Stream đã bắt được thay đổi CDC chưa (Row Count = 1)
+SELECT * FROM TPCH_ANALYTICS_DB.STAGING.ORDERS_STREAM;
+
+-- TEST 3: Kích hoạt thủ công Task (hoặc chờ Task tự chạy) để xử lý thay đổi
+EXECUTE TASK TPCH_ANALYTICS_DB.UDFS.TASK_TRANSFORM_BRONZE_TO_SILVER;
+
+-- Chờ khoảng 15-30 giây, sau đó kiểm tra dữ liệu đã vào Silver Layer chưa:
+SELECT * FROM TPCH_ANALYTICS_DB.ANALYTICS.ORDERS_SILVER WHERE O_ORDERKEY = 99999999;
+
+-- Kiểm tra Stream đã được giải phóng (Consumed) chưa:
+SELECT COUNT(*) AS STREAM_PENDING_ROWS FROM TPCH_ANALYTICS_DB.STAGING.ORDERS_STREAM;
+
+-- Kiểm tra Gold Layer đã cập nhật đơn hàng hôm nay:
+SELECT * FROM TPCH_ANALYTICS_DB.REPORTS.DAILY_SALES_SUMMARY WHERE SUMMARY_DATE = CURRENT_DATE();
+
+-- TEST 4: Theo dõi lịch sử thực thi của Task (Lấy Screenshot nộp bài)
+SELECT 
+    NAME,
+    STATE,
+    SCHEDULED_TIME,
+    COMPLETED_TIME,
+    ERROR_CODE,
+    ERROR_MESSAGE
+FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY(
+    SCHEDULED_TIME_RANGE_START => DATEADD('hour', -1, CURRENT_TIMESTAMP()),
+    RESULT_LIMIT => 10
+))
+ORDER BY SCHEDULED_TIME DESC;

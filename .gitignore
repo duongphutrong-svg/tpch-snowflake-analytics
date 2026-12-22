@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+venv/
+.venv/
+env/
+.env/
+
+# Environment variables & secrets (Snowflake credentials, API keys, etc.)
+.env
+.env.*
+*.pem
+*.key
+.streamlit/secrets.toml
+snowflake.toml
+connections.toml
+
+# Data files (avoid committing large raw datasets)
+*.csv
+*.parquet
+*.tbl
+*.gz
+*.zip
+data/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# IDE & Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs
+*.log
