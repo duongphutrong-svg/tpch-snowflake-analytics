@@ -1,6 +1,6 @@
 -- ============================================================================
--- ĐỒ ÁN: HỆ THỐNG PHÂN TÍCH DỮ LIỆU KINH DOANH QUỐC TẾ (TPC-H)
--- PHẦN 2: XÂY DỰNG DATA PIPELINE VỚI MEDALLION ARCHITECTURE & AUTOMATION
+-- TPC-H BUSINESS ANALYTICS PIPELINE ON SNOWFLAKE
+-- PART 2: MEDALLION ARCHITECTURE & INCREMENTAL CDC PIPELINE AUTOMATION
 -- File: src/02_medallion_data_pipeline_automation.sql
 -- ============================================================================
 
@@ -438,7 +438,13 @@ BEGIN
                 WHEN COALESCE(SUM(o.O_TOTALPRICE), 0) >= 50000 THEN 'BRONZE'
                 ELSE 'STANDARD'
             END AS CUSTOMER_TIER,
-            COALESCE(MAX(o.O_ORDERDATE) >= DATEADD('day', -90, CURRENT_DATE()), FALSE) AS IS_ACTIVE
+            COALESCE(
+                MAX(o.O_ORDERDATE) >= DATEADD(
+                    'day', -90,
+                    (SELECT MAX(O_ORDERDATE) FROM TPCH_ANALYTICS_DB.ANALYTICS.ORDERS_SILVER)
+                ),
+                FALSE
+            ) AS IS_ACTIVE
         FROM TPCH_ANALYTICS_DB.ANALYTICS.CUSTOMER_SILVER c
         LEFT JOIN TPCH_ANALYTICS_DB.ANALYTICS.ORDERS_SILVER o ON c.C_CUSTKEY = o.O_CUSTKEY
         GROUP BY c.C_CUSTKEY, c.C_NAME, c.C_NATION_NAME, c.C_REGION_NAME, c.C_MKTSEGMENT
@@ -639,7 +645,7 @@ SELECT COUNT(*) AS STREAM_PENDING_ROWS FROM TPCH_ANALYTICS_DB.STAGING.ORDERS_STR
 -- Kiểm tra Gold Layer đã cập nhật đơn hàng hôm nay:
 SELECT * FROM TPCH_ANALYTICS_DB.REPORTS.DAILY_SALES_SUMMARY WHERE SUMMARY_DATE = CURRENT_DATE();
 
--- TEST 4: Theo dõi lịch sử thực thi của Task (Lấy Screenshot nộp bài)
+-- TEST 4: Theo dõi lịch sử thực thi của Task (Task Execution Monitoring)
 SELECT 
     NAME,
     STATE,

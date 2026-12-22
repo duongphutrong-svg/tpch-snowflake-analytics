@@ -1,13 +1,12 @@
 """
 ============================================================================
-ĐỒ ÁN: HỆ THỐNG PHÂN TÍCH DỮ LIỆU KINH DOANH QUỐC TẾ (TPC-H)
-PHẦN 4: SNOWPARK PYTHON ANALYTICS
+TPC-H BUSINESS ANALYTICS PIPELINE ON SNOWFLAKE
+PART 4: SNOWPARK PYTHON ANALYTICS (RFM SEGMENTATION & SALES TRENDS)
 File: src/04_snowpark.py
 ============================================================================
-Script phân tích dữ liệu nâng cao sử dụng Snowpark Python DataFrame API:
-1. Customer Segmentation theo mô hình RFM (Recency, Frequency, Monetary)
-2. Phân tích xu hướng doanh số theo tháng (Monthly Sales Trend Analysis)
-
+Advanced analytics built with Snowpark Python DataFrame API (push-down compute):
+1. Customer Segmentation using RFM (Recency, Frequency, Monetary)
+2. Monthly Sales Trend Analysis (Order Count, Total Revenue, AOV)
 ============================================================================
 """
 
@@ -16,12 +15,12 @@ import snowflake.snowpark as snowpark
 from snowflake.snowpark.context import get_active_session
 from snowflake.snowpark.functions import (
     col,
+    lit,
     max as max_,
     count,
     sum as sum_,
     avg,
     datediff,
-    current_date,
     date_trunc
 )
 
@@ -40,6 +39,9 @@ def run_rfm_segmentation(session: snowpark.Session):
     customers = session.table("TPCH_ANALYTICS_DB.ANALYTICS.CUSTOMER_SILVER")
     orders = session.table("TPCH_ANALYTICS_DB.ANALYTICS.ORDERS_SILVER")
 
+    # Lấy ngày đặt hàng mới nhất trong dataset làm mốc tính Recency (phù hợp với dữ liệu lịch sử TPC-H)
+    reference_date = orders.agg(max_("O_ORDERDATE")).collect()[0][0]
+
     # Tính toán các chỉ số RFM
     rfm_df = (
         customers
@@ -52,7 +54,7 @@ def run_rfm_segmentation(session: snowpark.Session):
         ])
         .with_column(
             "RECENCY_DAYS",
-            datediff("day", col("LAST_ORDER_DATE"), current_date())
+            datediff("day", col("LAST_ORDER_DATE"), lit(reference_date))
         )
     )
 
@@ -100,7 +102,7 @@ def analyze_sales_trend(session: snowpark.Session):
     monthly_sales.write.mode("overwrite").save_as_table(["TPCH_ANALYTICS_DB", "REPORTS", "MONTHLY_SALES_TREND"])
     print("✅ Đã lưu kết quả phân tích xu hướng vào: TPCH_ANALYTICS_DB.REPORTS.MONTHLY_SALES_TREND")
 
-    # Chuyển đổi sang Pandas DataFrame theo đúng yêu cầu đề bài
+    # Chuyển đổi sang Pandas DataFrame để trực quan hóa hoặc xuất báo cáo
     df_pandas = monthly_sales.to_pandas()
     print(f"✅ Đã chuyển đổi thành công sang Pandas DataFrame ({len(df_pandas)} tháng dữ liệu)")
     print("\nXu hướng 12 tháng đầu tiên:")

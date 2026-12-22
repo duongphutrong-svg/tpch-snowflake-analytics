@@ -1,3 +1,4 @@
+from pathlib import Path
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 
@@ -133,7 +134,8 @@ conn_arrow2 = patches.FancyArrowPatch((11.2, 3.6), (11.2, 4.4), arrowstyle='-|>'
                                     mutation_scale=12, color='#38BDF8', linewidth=1.5, linestyle=':')
 ax.add_patch(conn_arrow2)
 
-# Save to src/02_diagram.png
-output_path = r"d:\Hệ Thống Phân Tích Dữ Liệu Kinh Doanh Quốc Tế (TPC-H)\tpch_analytics_project\src\02_diagram.png"
+# Save to docs/architecture_diagram.png
+output_path = Path(__file__).resolve().parents[1] / "docs" / "architecture_diagram.png"
+output_path.parent.mkdir(parents=True, exist_ok=True)
 plt.tight_layout()
 plt.savefig(output_path, facecolor=fig.get_facecolor(), edgecolor='none', bbox_inches='tight')

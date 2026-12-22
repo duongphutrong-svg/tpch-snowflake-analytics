@@ -1,6 +1,6 @@
 -- ============================================================================
--- ĐỒ ÁN: HỆ THỐNG PHÂN TÍCH DỮ LIỆU KINH DOANH QUỐC TẾ (TPC-H)
--- PHẦN 4: USER-DEFINED FUNCTIONS (SQL & PYTHON UDFs)
+-- TPC-H BUSINESS ANALYTICS PIPELINE ON SNOWFLAKE
+-- PART 4: USER-DEFINED FUNCTIONS (SQL & PYTHON UDFs)
 -- File: src/04_udfs.sql
 -- ============================================================================
 
@@ -56,7 +56,7 @@ $$;
 
 
 -- ============================================================================
--- 2. TẠO PYTHON UDF (ĐÁP ỨNG TIÊU CHÍ UDFs SQL & PYTHON CỦA BÀI HỌC)
+-- 2. TẠO PYTHON UDF (EMBEDDED PYTHON IN SNOWFLAKE SQL)
 -- ============================================================================
 
 -- UDF 4 (Python): Tính toán số tiền tiết kiệm được từ chiết khấu và làm tròn
@@ -96,7 +96,7 @@ GRANT USAGE ON FUNCTION FN_PY_CALCULATE_DISCOUNT_SAVINGS(FLOAT, FLOAT) TO ROLE T
 
 
 -- ============================================================================
--- 4. KIỂM THỬ UDFs VỚI DỮ LIỆU THỰC TẾ (CHỤP SCREENSHOT NỘP BÀI)
+-- 4. KIỂM THỬ UDFs VỚI DỮ LIỆU THỰC TẾ (VALIDATION QUERIES)
 -- ============================================================================
 
 -- 4.1 Test UDF 1: Phân hạng khách hàng từ bảng CUSTOMER_LTV

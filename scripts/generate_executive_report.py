@@ -1,3 +1,4 @@
+from pathlib import Path
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 from matplotlib.backends.backend_pdf import PdfPages
@@ -6,7 +7,8 @@ import numpy as np
 # Set high-quality styling
 plt.rcParams['font.sans-serif'] = ['Segoe UI', 'Arial', 'DejaVu Sans']
 
-pdf_path = r"d:\Hệ Thống Phân Tích Dữ Liệu Kinh Doanh Quốc Tế (TPC-H)\tpch_analytics_project\bonus\visualizations.pdf"
+pdf_path = Path(__file__).resolve().parents[1] / "dashboard" / "executive_report.pdf"
+pdf_path.parent.mkdir(parents=True, exist_ok=True)
 
 with PdfPages(pdf_path) as pdf:
     # =========================================================================

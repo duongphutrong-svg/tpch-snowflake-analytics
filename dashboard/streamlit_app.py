@@ -1,15 +1,16 @@
 # ============================================================================
-# ĐỒ ÁN: HỆ THỐNG PHÂN TÍCH DỮ LIỆU KINH DOANH QUỐC TẾ (TPC-H)
-# PHẦN BONUS: STREAMLIT IN SNOWFLAKE (EXECUTIVE BI DASHBOARD)
-# File: bonus/streamlit_app.py
+# TPC-H BUSINESS ANALYTICS PIPELINE ON SNOWFLAKE
+# STREAMLIT IN SNOWFLAKE — EXECUTIVE BI DASHBOARD
+# File: dashboard/streamlit_app.py
 # ============================================================================
-# Cách triển khai:
-# 1. Trên Snowflake Snowsight, vào mục Projects -> Streamlit -> Nhấp "+ Streamlit App"
-# 2. Đặt tên: TPC-H Executive Business Dashboard
+# Deployment on Snowflake Snowsight:
+# 1. Navigate to Projects -> Streamlit -> "+ Streamlit App"
+# 2. Configure:
+#    - App Name: TPC-H Executive Business Dashboard
 #    - Database: TPCH_ANALYTICS_DB
 #    - Schema: REPORTS
 #    - Warehouse: TPCH_WH
-# 3. Copy toàn bộ code này dán vào và bấm "Run" ở góc trên bên phải!
+# 3. Paste this script and click "Run".
 # ============================================================================
 
 import streamlit as st

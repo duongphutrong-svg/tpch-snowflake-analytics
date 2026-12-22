@@ -1,6 +1,6 @@
 -- ============================================================================
--- ĐỒ ÁN: HỆ THỐNG PHÂN TÍCH DỮ LIỆU KINH DOANH QUỐC TẾ (TPC-H)
--- PHẦN 1: CÀI ĐẶT MÔI TRƯỜNG, QUẢN LÝ TRUY CẬP (RBAC), STAGE & BRONZE LAYER
+-- TPC-H BUSINESS ANALYTICS PIPELINE ON SNOWFLAKE
+-- PART 1: ENVIRONMENT SETUP, RBAC GOVERNANCE, INTERNAL STAGE & BRONZE LAYER
 -- File: src/01_database_stage_roles.sql
 -- ============================================================================
 
@@ -235,11 +235,9 @@ CREATE OR REPLACE TABLE LINEITEM (
 -- ============================================================================
 -- BƯỚC 5: NẠP DỮ LIỆU TỪ STAGE VÀO TABLES (INGESTION)
 -- ============================================================================
--- KỸ THUẬT DATA ENGINEER CHUYÊN NGHIỆP:
--- Để có các file CSV thực tế nằm trong @TPCH_DATA_STAGE (đáp ứng đúng tiêu chí đồ án
--- và có file để chụp ảnh màn hình lệnh LIST @TPCH_DATA_STAGE), chúng ta unload trực tiếp
--- từ cơ sở dữ liệu mẫu SNOWFLAKE_SAMPLE_DATA.TPCH_SF1 ra Internal Stage, sau đó nạp
--- vào 8 bảng Staging bằng lệnh COPY INTO.
+-- Unload dữ liệu mẫu TPC-H SF1 từ SNOWFLAKE_SAMPLE_DATA ra Internal Stage
+-- @TPCH_DATA_STAGE (mô phỏng nguồn file CSV/GZIP thực tế), sau đó nạp vào
+-- 8 bảng Bronze Layer tại schema STAGING bằng lệnh COPY INTO.
 
 USE ROLE TPCH_ADMIN;
 USE WAREHOUSE TPCH_WH;
@@ -320,10 +318,10 @@ COPY INTO PARTSUPP FROM @TPCH_DATA_STAGE/partsupp.csv FILE_FORMAT = TPCH_CSV_FOR
 COPY INTO ORDERS FROM @TPCH_DATA_STAGE/orders.csv.gz FILE_FORMAT = TPCH_CSV_FORMAT;
 COPY INTO LINEITEM FROM @TPCH_DATA_STAGE/lineitem.csv.gz FILE_FORMAT = TPCH_CSV_FORMAT;
 -- ============================================================================
--- BƯỚC 6: KIỂM TRA SỐ LƯỢNG RECORD & PHÂN QUYỀN (CHỤP SCREENSHOT NỘP BÀI)
+-- BƯỚC 6: KIỂM TRA SỐ LƯỢNG RECORD & XÁC MINH PHÂN QUYỀN (VALIDATION)
 -- ============================================================================
 
--- 6.1 Kiểm tra số dòng của 8 bảng Raw (CHỤP SCREENSHOT 2 TẠI ĐÂY)
+-- 6.1 Kiểm tra số dòng của 8 bảng Raw (Bronze Layer)
 -- Tiêu chuẩn TPC-H SF1:
 -- REGION: 5 | NATION: 25 | CUSTOMER: 150,000 | SUPPLIER: 10,000
 -- PART: 200,000 | PARTSUPP: 800,000 | ORDERS: 1,500,000 | LINEITEM: 6,001,215
@@ -343,12 +341,10 @@ SELECT 'ORDERS', COUNT(*) FROM ORDERS
 UNION ALL
 SELECT 'LINEITEM', COUNT(*) FROM LINEITEM;
 
--- 6.2 Kiểm tra danh sách Roles và Phân Quyền (CHỤP SCREENSHOT 3 TẠI ĐÂY)
+-- 6.2 Kiểm tra danh sách Roles và Phân Quyền (RBAC Verification)
 SHOW ROLES LIKE 'TPCH_%';
 
 SHOW GRANTS TO ROLE TPCH_ADMIN;
 SHOW GRANTS TO ROLE TPCH_DEVELOPER;
 SHOW GRANTS TO ROLE TPCH_ANALYST;
 SHOW GRANTS TO ROLE TPCH_VIEWER;
-
--- Hoàn thành Phần 1!
